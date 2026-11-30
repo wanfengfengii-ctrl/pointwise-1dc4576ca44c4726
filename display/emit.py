@@ -18,7 +18,10 @@ def emit_card(store, envelope):
             raise AttemptConflict('dispatch already binds a different card')
         record = load_card_emission(connection, envelope['card'])
         if record is None:
-            record = store_emission(connection, envelope, compose_card(envelope['members']))
+            default_card = envelope['card'] if any('card' in m for m in envelope['members']) else None
+            record = store_emission(
+                connection, envelope, compose_card(envelope['members'], default_card),
+            )
         elif record.session != envelope['session'] or record.version != envelope['version']:
             raise AttemptConflict('card already binds a different session or version')
         settled = record_lit_attempt(connection, envelope, signature, record)

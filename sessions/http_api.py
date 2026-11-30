@@ -11,6 +11,7 @@ from requests.membership import preview_card
 from requests.withdrawal import withdraw_request
 from review.lookup import lookup_operation
 from review.receipts import load_frozen_report
+from sessions.carry import apply_carry
 from sessions.closing import close_reading
 from sessions.console_store import BusinessError, ConsoleStore, identifier
 from sessions.opening import open_reading
@@ -18,10 +19,11 @@ from sessions.opening import open_reading
 
 POST_ROUTES = {
     '/publish': (publish_wordbook, {'proof', 'words'}),
-    '/open': (open_reading, {'session', 'version', 'segments'}),
+    '/open': (open_reading, {'session', 'version', 'segments', 'carry'}),
     '/request': (submit_request, {'number', 'card', 'word'}),
     '/withdraw': (withdraw_request, {'number', 'request'}),
     '/preview': (preview_card, {'card'}),
+    '/carry': (apply_carry, {'number', 'from', 'to'}),
     '/emit': (dispatch_card, {'number', 'card'}),
     '/close': (close_reading, {'session', 'number'}),
 }
@@ -40,12 +42,28 @@ class ConsoleHandler(JsonHandler):
         action, fields = route
         try:
             payload = self.read_json()
-            if fields != payload.keys():
-                raise ValueError('expected fields: ' + ', '.join(sorted(fields)))
-            arguments = (self.server.store,)
-            if self.path == '/emit':
-                arguments += (self.server.screen,)
-            self._result(action(*arguments, **payload))
+            if self.path == '/open':
+                if not payload.keys() <= fields:
+                    raise ValueError('expected fields: ' + ', '.join(sorted(fields)))
+                arguments = (self.server.store,)
+                kwargs = payload
+            elif self.path == '/carry':
+                if fields != payload.keys():
+                    raise ValueError('expected fields: ' + ', '.join(sorted(fields)))
+                arguments = (self.server.store, self.server.screen)
+                kwargs = {
+                    'number': payload['number'],
+                    'from_card': payload['from'],
+                    'to_card': payload['to'],
+                }
+            else:
+                if fields != payload.keys():
+                    raise ValueError('expected fields: ' + ', '.join(sorted(fields)))
+                arguments = (self.server.store,)
+                if self.path in ('/emit', '/close'):
+                    arguments += (self.server.screen,)
+                kwargs = payload
+            self._result(action(*arguments, **kwargs))
         except BusinessError as error:
             self.problem(error.status, error.code, str(error))
         except ValueError as error:

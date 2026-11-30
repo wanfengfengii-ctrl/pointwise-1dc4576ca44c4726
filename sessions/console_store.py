@@ -52,11 +52,26 @@ CREATE TABLE IF NOT EXISTS cards (
 CREATE TABLE IF NOT EXISTS operations (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     number TEXT NOT NULL UNIQUE,
-    kind TEXT NOT NULL CHECK (kind IN ('request', 'withdraw', 'emit')),
+    kind TEXT NOT NULL CHECK (kind IN ('request', 'withdraw', 'emit', 'carry')),
     card TEXT NOT NULL REFERENCES cards(card),
     argument TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS operations_by_card ON operations(card, seq);
+CREATE TABLE IF NOT EXISTS carry_policies (
+    session TEXT PRIMARY KEY REFERENCES readings(session),
+    from_card TEXT NOT NULL REFERENCES cards(card),
+    to_card TEXT NOT NULL REFERENCES cards(card),
+    policy TEXT NOT NULL CHECK (policy IN ('on_accept', 'on_target'))
+);
+CREATE TABLE IF NOT EXISTS carry_applications (
+    number TEXT PRIMARY KEY REFERENCES operations(number),
+    session TEXT NOT NULL REFERENCES readings(session),
+    from_card TEXT NOT NULL REFERENCES cards(card),
+    to_card TEXT NOT NULL REFERENCES cards(card),
+    status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'completed')),
+    transferred TEXT,
+    accept_receipt TEXT
+);
 CREATE TABLE IF NOT EXISTS requests (
     number TEXT PRIMARY KEY REFERENCES operations(number),
     card TEXT NOT NULL REFERENCES cards(card),
@@ -105,6 +120,39 @@ CREATE TABLE IF NOT EXISTS close_receipts (
     report TEXT NOT NULL UNIQUE,
     body TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS word_reads (
+    number TEXT PRIMARY KEY,
+    session TEXT NOT NULL REFERENCES readings(session),
+    emission TEXT NOT NULL,
+    word TEXT NOT NULL,
+    card TEXT NOT NULL,
+    receipt TEXT NOT NULL,
+    UNIQUE (emission, word)
+);
+CREATE TABLE IF NOT EXISTS read_covered_requests (
+    request TEXT PRIMARY KEY REFERENCES requests(number),
+    read_number TEXT NOT NULL REFERENCES word_reads(number),
+    emission TEXT NOT NULL,
+    original_card TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS read_covered_by_emission ON read_covered_requests(emission);
+'''
+
+MIGRATION = '''
+PRAGMA foreign_keys = OFF;
+CREATE TABLE operations_new (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    number TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('request', 'withdraw', 'emit', 'carry')),
+    card TEXT NOT NULL,
+    argument TEXT NOT NULL
+);
+INSERT INTO operations_new (seq, number, kind, card, argument)
+    SELECT seq, number, kind, card, argument FROM operations;
+DROP TABLE operations;
+ALTER TABLE operations_new RENAME TO operations;
+CREATE INDEX IF NOT EXISTS operations_by_card ON operations(card, seq);
+PRAGMA foreign_keys = ON;
 '''
 
 
@@ -121,6 +169,11 @@ class ConsoleStore:
     def initialize(self):
         with closing(self._connect()) as connection:
             connection.executescript('BEGIN IMMEDIATE;\n' + SCHEMA + '\nCOMMIT;')
+            kind_rule = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'operations'"
+            ).fetchone()
+            if kind_rule is not None and "'carry'" not in kind_rule['sql']:
+                connection.executescript('BEGIN IMMEDIATE;\n' + MIGRATION + '\nCOMMIT;')
 
     @contextmanager
     def read(self):

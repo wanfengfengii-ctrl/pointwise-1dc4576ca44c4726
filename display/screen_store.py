@@ -23,6 +23,27 @@ CREATE TABLE IF NOT EXISTS attempts (
     sequence INTEGER REFERENCES emissions(sequence),
     CHECK ((status = 'lit') = (sequence IS NOT NULL))
 );
+CREATE TABLE IF NOT EXISTS carry_registrations (
+    session TEXT PRIMARY KEY,
+    from_card TEXT NOT NULL,
+    to_card TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK (policy IN ('on_accept', 'on_target')),
+    cutoff INTEGER NOT NULL CHECK (cutoff IN (0, 1))
+);
+CREATE TABLE IF NOT EXISTS word_reads (
+    number TEXT PRIMARY KEY,
+    emission TEXT NOT NULL,
+    word TEXT NOT NULL,
+    card TEXT NOT NULL,
+    receipt TEXT NOT NULL,
+    UNIQUE (emission, word)
+);
+CREATE TABLE IF NOT EXISTS read_coverage (
+    read_number TEXT NOT NULL REFERENCES word_reads(number),
+    request TEXT NOT NULL,
+    original_card TEXT NOT NULL,
+    PRIMARY KEY (read_number, request)
+);
 '''
 
 

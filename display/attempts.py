@@ -24,7 +24,10 @@ def delivery_signature(envelope):
     words = {}
     positions = {}
     for member in members:
-        if not isinstance(member, dict) or member.keys() != {'request', 'word', 'text', 'position'}:
+        if not isinstance(member, dict) or not (
+            member.keys() == {'request', 'word', 'text', 'position'}
+            or member.keys() == {'request', 'word', 'text', 'position', 'card'}
+        ):
             raise ValueError('invalid member fields')
         if any(not isinstance(member[key], str) or not member[key].strip()
                for key in ('request', 'word', 'text')):

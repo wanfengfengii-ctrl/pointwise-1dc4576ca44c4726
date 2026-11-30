@@ -5,6 +5,10 @@ from requests.intake import (
 )
 from requests.membership import read_card_gate, select_effective_members
 from requests.withdrawal import settle_deferred_withdrawal
+from sessions.carry_policy import (
+    compute_transferred, find_card_carry, read_carry_policy, set_application,
+)
+from sessions.read_sync import sync_session_reads
 from sessions.cards import load_card_context
 from sessions.console_store import BusinessError, identifier
 
@@ -32,6 +36,19 @@ def _set_dispatch(connection, number, status, attempt=None, result=None):
     )
 
 
+def _envelope_coverage(members, envelope_card=None):
+    carry_delivery = envelope_card is not None and any('card' in row for row in members)
+    coverage = []
+    for row in members:
+        entry = {'request': row['request'], 'word': row['word']}
+        if 'card' in row:
+            entry['card'] = row['card']
+        elif carry_delivery:
+            entry['card'] = envelope_card
+        coverage.append(entry)
+    return coverage
+
+
 def _start_attempt(connection, number, card):
     existing = read_operation_number(connection, number)
     if existing is not None:
@@ -44,6 +61,8 @@ def _start_attempt(connection, number, card):
         raise BusinessError(409, 'card_busy', card)
     if gate != 'lit' and context.session_status != 'open':
         raise BusinessError(409, 'session_closed', context.session)
+    if gate != 'lit':
+        _require_carry_ready(connection, card, context)
     if bind_operation_number(connection, number, 'emit', card, card):
         connection.execute(
             "INSERT INTO dispatches (number, card, status) VALUES (?, ?, 'retryable')", (number, card)
@@ -107,9 +126,8 @@ def _matching_emission(envelope, emission):
         return False
     if emission.get('emission') != f'E-{sequence}' or not isinstance(emission.get('words'), list):
         return False
-    members = envelope['members']
-    expected = [{'request': row['request'], 'word': row['word']} for row in members]
-    return emission.get('coverage') == expected
+    return emission.get('coverage') == _envelope_coverage(
+        envelope['members'], envelope['card'])
 
 
 def _confirm_emission(connection, emission):
@@ -120,26 +138,62 @@ def _confirm_emission(connection, emission):
         (emission['emission'], emission['card'], emission['session'], emission['sequence'], body),
     )
     connection.executemany(
-        'INSERT INTO covered_requests (request, emission) VALUES (?, ?)',
+        'INSERT OR IGNORE INTO covered_requests (request, emission) VALUES (?, ?)',
         [(item['request'], emission['emission']) for item in emission['coverage']],
     )
     _set_dispatch(connection, emission['dispatch'], 'lit', result=body)
     _settle_edits(connection, emission['card'], displayed=True)
 
 
-def apply_screen_outcome(store, envelope, outcome):
+def _require_carry_ready(connection, card, context):
+    policy = read_carry_policy(connection, context.session)
+    if policy is None or policy['to_card'] != card:
+        return
+    application = find_card_carry(connection, context.session, card)
+    if application is None or application['status'] == 'pending':
+        raise BusinessError(409, 'carry_not_accepted', card)
+
+
+def _finalize_carry(store, screen, card):
+    with store.write() as connection:
+        context = load_card_context(connection, card)
+        policy = read_carry_policy(connection, context.session)
+        if policy is None or policy['to_card'] != card:
+            return
+        application = find_card_carry(connection, context.session, card)
+        if application is None or application['status'] == 'completed':
+            return
+        sync_session_reads(connection, screen, context.session)
+        transferred = compute_transferred(connection, policy['from_card'])
+        set_application(connection, application['number'], 'completed', transferred)
+        registration = {
+            'session': context.session,
+            'from': policy['from_card'],
+            'to': policy['to_card'],
+            'policy': policy['policy'],
+            'cutoff': True,
+        }
+    screen.register_carry(registration)
+
+
+def apply_screen_outcome(store, screen, envelope, outcome):
     number = envelope['dispatch']
     with store.write() as connection:
         row = _dispatch_row(connection, number)
         current = row['status'] == 'pending' and row['attempt'] == envelope['attempt']
         if not current or outcome is None or outcome.get('attempt') != envelope['attempt']:
             return read_dispatch(connection, number)
+        lit = False
         if outcome.get('status') == 'not_lit':
             _set_dispatch(connection, number, 'retryable')
             _settle_edits(connection, envelope['card'], displayed=False)
         elif outcome.get('status') == 'lit' and _matching_emission(envelope, outcome.get('emission')):
             _confirm_emission(connection, outcome['emission'])
-        return read_dispatch(connection, number)
+            lit = True
+        terminal = read_dispatch(connection, number)
+    if lit:
+        _finalize_carry(store, screen, envelope['card'])
+    return terminal
 
 
 def recover_dispatch(store, screen, number):
@@ -150,7 +204,19 @@ def recover_dispatch(store, screen, number):
         attempt = _dispatch_row(connection, number)['attempt']
         envelope = _pending_envelope(connection, attempt)
     outcome = screen.settle_attempt(envelope)
-    return apply_screen_outcome(store, envelope, outcome)
+    return apply_screen_outcome(store, screen, envelope, outcome)
+
+
+def _finish_empty(store, screen, number, card):
+    with store.write() as connection:
+        row = _dispatch_row(connection, number)
+        if row['status'] != 'empty':
+            return None
+        context = load_card_context(connection, card)
+        sync_session_reads(connection, screen, context.session)
+    _finalize_carry(store, screen, card)
+    with store.read() as connection:
+        return read_dispatch(connection, number)
 
 
 def dispatch_card(store, screen, number, card):
@@ -164,9 +230,22 @@ def dispatch_card(store, screen, number, card):
     if needs_recovery:
         outcome = recover_dispatch(store, screen, number)
         if outcome['status'] != 'retryable':
+            if outcome['status'] == 'empty':
+                finalized = _finish_empty(store, screen, number, card)
+                if finalized is not None:
+                    return finalized
             return outcome
     with store.write() as connection:
         envelope = _start_attempt(connection, number, card)
         if envelope is None:
-            return read_dispatch(connection, number)
-    return apply_screen_outcome(store, envelope, screen.deliver(envelope))
+            terminal = read_dispatch(connection, number)
+            was_empty = terminal['status'] == 'empty'
+        else:
+            terminal, was_empty = None, False
+    if envelope is None:
+        if was_empty:
+            finalized = _finish_empty(store, screen, number, card)
+            if finalized is not None:
+                return finalized
+        return terminal
+    return apply_screen_outcome(store, screen, envelope, screen.deliver(envelope))

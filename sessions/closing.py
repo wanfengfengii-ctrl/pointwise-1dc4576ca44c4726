@@ -2,9 +2,10 @@ from review.receipts import find_close_receipt, store_report_receipt
 from review.reconcile import read_unsettled_work
 from review.report import build_closed_report
 from sessions.console_store import BusinessError, identifier
+from sessions.read_sync import sync_session_reads
 
 
-def close_reading(store, session, number):
+def close_reading(store, screen, session, number):
     identifier(session, 'session')
     identifier(number, 'number')
     with store.write() as connection:
@@ -20,6 +21,7 @@ def close_reading(store, session, number):
             raise BusinessError(404, 'unknown_session', session)
         if reading['status'] == 'closed':
             raise BusinessError(409, 'session_closed', session)
+        sync_session_reads(connection, screen, session)
         unsettled = read_unsettled_work(connection, session)
         if unsettled:
             raise BusinessError(409, 'unsettled_work', ', '.join(unsettled))
