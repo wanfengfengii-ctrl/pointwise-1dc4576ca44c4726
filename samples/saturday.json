@@ -1,0 +1,30 @@
+{
+  "publication": {
+    "proof": "saturday",
+    "words": [
+      {"word": "repeat", "text": "重读", "position": 1},
+      {"word": "slow", "text": "放慢", "position": 2}
+    ]
+  },
+  "opening": {
+    "session": "riverbank",
+    "segments": [
+      {"segment": "chorus", "cards": ["K1"]},
+      {"segment": "reread", "cards": ["K2"]}
+    ]
+  },
+  "requests": [
+    {"number": "P-A", "card": "K1", "word": "slow"},
+    {"number": "P-B", "card": "K1", "word": "repeat"},
+    {"number": "P-C", "card": "K1", "word": "repeat"},
+    {"number": "P-E", "card": "K2", "word": "slow"}
+  ],
+  "preview": {"card": "K1"},
+  "withdrawal": {"number": "W-A", "request": "P-A"},
+  "addition": {"number": "P-D", "card": "K1", "word": "repeat"},
+  "dispatches": [
+    {"number": "D-1", "card": "K1"},
+    {"number": "D-2", "card": "K2"}
+  ],
+  "closing": {"session": "riverbank", "number": "close-saturday"}
+}
